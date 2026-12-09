@@ -160,8 +160,9 @@ def build_predictions(today: date, hr_dates: list[date]) -> list[dict]:
     return items
 
 
-# 自動投稿のタイミング: 周年/季節は7日前と前日、HRは3日前
-TRIGGER_DAYS = {"anniversary": [7, 1], "half": [7, 1], "seasonal": [7, 1], "hr": [3]}
+# 自動投稿は週1回（月曜19時台）。予想の内容が前回投稿から変わっていない週は投稿しない
+WEEKLY_WEEKDAY = 0  # 月曜
+WEEKLY_HOUR = 19
 
 # 誕生日に紐づく予想（あるアイドルだけ /誕生日 で誕生日の下に付け加える）
 BIRTHDAY_NOTES = {
@@ -174,7 +175,6 @@ class YosouBot(discord.Client):
     def __init__(self):
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
-        self.posted_keys: set[str] = set()
         self.hr_dates: list[date] = list(FALLBACK_HR_DATES)
 
     async def setup_hook(self):
@@ -184,7 +184,6 @@ class YosouBot(discord.Client):
 
     async def on_ready(self):
         print(f"ログイン完了: {self.user}")
-        await self._restore_posted_keys()
         if not self.hourly_loop.is_running():
             self.hourly_loop.start()
 
@@ -197,18 +196,21 @@ class YosouBot(discord.Client):
                 return ch
         return None
 
-    async def _restore_posted_keys(self):
-        """再起動で投稿済みメモが消えても、チャンネル履歴から復元する。"""
-        ch = self.yosou_channel()
-        if ch is None:
-            return
+    async def _last_posted_sig(self, ch) -> str | None:
+        """直近の自分の投稿フッターから、前回投稿した予想の署名 (sig) を読む。"""
         async for msg in ch.history(limit=60):
             if self.user is None or msg.author.id != self.user.id:
                 continue
             for e in msg.embeds:
-                if e.footer and e.footer.text and e.footer.text.startswith("key:"):
-                    for k in e.footer.text[4:].split(","):
-                        self.posted_keys.add(k.strip())
+                if e.footer and e.footer.text and "sig:" in e.footer.text:
+                    return e.footer.text.split("sig:")[1].strip()
+        return None
+
+    @staticmethod
+    def _signature(items: list[dict]) -> str:
+        import hashlib
+        raw = "|".join(sorted(f"{i['key']}:{i['date'].isoformat()}" for i in items))
+        return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
     async def _refresh_hr_dates(self):
         """#学マス情報 のHR告知から次回HRの日付を読む。"""
@@ -239,39 +241,40 @@ class YosouBot(discord.Client):
     @tasks.loop(hours=1)
     async def hourly_loop(self):
         await self._refresh_hr_dates()
+        now = datetime.now(JST)
+        # 自動投稿は週1回だけ（月曜19時台）
+        if now.weekday() != WEEKLY_WEEKDAY or now.hour != WEEKLY_HOUR:
+            return
         ch = self.yosou_channel()
         if ch is None:
             print("#学マス予想 チャンネルが見つかりません。自動投稿をスキップします。")
             return
-        today = datetime.now(JST).date()
-        # 期限が来た予想は、まとめて1つの投稿で出す
-        due: list[tuple[dict, int, str]] = []
-        for item in build_predictions(today, self.hr_dates):
-            for before in TRIGGER_DAYS.get(item["kind"], []):
-                if (item["date"] - today).days != before:
-                    continue
-                post_key = f"{item['key']}-{item['date'].isoformat()}-{before}"
-                if post_key in self.posted_keys:
-                    continue
-                due.append((item, before, post_key))
-        if not due:
+        today = now.date()
+        items = [i for i in build_predictions(today, self.hr_dates)
+                 if 0 <= (i["date"] - today).days <= 60]
+        if not items:
+            print("今週は予想がないため投稿しません。")
+            return
+        sig = self._signature(items)
+        if sig == await self._last_posted_sig(ch):
+            print("予想に変化がないため今週は投稿しません。")
             return
         embed = discord.Embed(
-            title="【予想】もうすぐありそうなこと",
+            title="【予想】今後の予想カレンダー",
             description="※これは非公式の予想です。公式情報は #学マス情報 を見てね。",
             color=0x7E57C2,
         )
-        for item, before, _ in due:
+        for it in items[:10]:
+            left = (it["date"] - today).days
+            when = "今日！" if left == 0 else f"あと{left}日"
             embed.add_field(
-                name=f"{item['title']}（{item['date'].strftime('%m/%d')}・あと{before}日）",
-                value=item["body"][:1024],
+                name=f"{it['title']}（{it['date'].strftime('%m/%d')}・{when}）",
+                value=it["body"][:300],
                 inline=False,
             )
-        embed.set_footer(text="key:" + ",".join(k for _, _, k in due))
+        embed.set_footer(text=f"sig:{sig}")
         await ch.send(embed=embed)
-        for _, _, k in due:
-            self.posted_keys.add(k)
-        print(f"予想をまとめて投稿しました: {[k for _, _, k in due]}")
+        print(f"週次の予想を投稿しました: sig={sig}")
 
     @hourly_loop.before_loop
     async def _before(self):
