@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: gakumas-yosou-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python gakumas_bot.py
+    plan: free
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
