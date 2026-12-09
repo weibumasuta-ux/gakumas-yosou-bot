@@ -341,6 +341,12 @@ class _HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"gakumas yosou bot is running")
 
+    def do_HEAD(self):
+        # UptimeRobot (無料プラン) は HEAD で死活確認するため 200 を返す
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+
     def log_message(self, *args):
         pass
 
