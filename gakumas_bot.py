@@ -108,14 +108,7 @@ def next_occurrence(month: int, day: int, today: date) -> date:
 def build_predictions(today: date, hr_dates: list[date]) -> list[dict]:
     """今日から先の予想イベント一覧（自動投稿の判定にも使う）。"""
     items: list[dict] = []
-    for name, m, d in BIRTHDAYS:
-        occ = next_occurrence(m, d, today)
-        items.append({
-            "date": occ, "kind": "birthday", "key": f"bday-{name}",
-            "title": f"{name}の誕生日",
-            "body": (f"{name}の誕生日は{m}月{d}日。当日0:00から公式YouTubeで生誕記念ミニライブ（3D）が配信されるのが恒例。"
-                     "記念イラストのグッズ販売や、ゲーム内の誕生日キャンペーン・ガシャもありそう。"),
-        })
+    # 誕生日は予想には含めない（/誕生日 コマンド専用の情報のため）
     occ = next_occurrence(RELEASE_DATE.month, RELEASE_DATE.day, today)
     years = occ.year - RELEASE_DATE.year
     items.append({
@@ -167,8 +160,14 @@ def build_predictions(today: date, hr_dates: list[date]) -> list[dict]:
     return items
 
 
-# 自動投稿のタイミング: 誕生日/周年/季節は7日前と前日、HRは3日前
-TRIGGER_DAYS = {"birthday": [7, 1], "anniversary": [7, 1], "half": [7, 1], "seasonal": [7, 1], "hr": [3]}
+# 自動投稿のタイミング: 周年/季節は7日前と前日、HRは3日前
+TRIGGER_DAYS = {"anniversary": [7, 1], "half": [7, 1], "seasonal": [7, 1], "hr": [3]}
+
+# 誕生日に紐づく予想（あるアイドルだけ /誕生日 で誕生日の下に付け加える）
+BIRTHDAY_NOTES = {
+    "篠澤広": "当日0:00から生誕記念ミニライブ（3D）の配信がありそう。同日は初星学園HRもあるので、そちらでも触れられるかも",
+    "花海佑芽": "エイプリルフールと同日。生誕ミニライブに加えて、当日のネタ企画と重なって盛り上がるかも",
+}
 
 
 class YosouBot(discord.Client):
@@ -208,7 +207,8 @@ class YosouBot(discord.Client):
                 continue
             for e in msg.embeds:
                 if e.footer and e.footer.text and e.footer.text.startswith("key:"):
-                    self.posted_keys.add(e.footer.text[4:].strip())
+                    for k in e.footer.text[4:].split(","):
+                        self.posted_keys.add(k.strip())
 
     async def _refresh_hr_dates(self):
         """#学マス情報 のHR告知から次回HRの日付を読む。"""
@@ -244,6 +244,8 @@ class YosouBot(discord.Client):
             print("#学マス予想 チャンネルが見つかりません。自動投稿をスキップします。")
             return
         today = datetime.now(JST).date()
+        # 期限が来た予想は、まとめて1つの投稿で出す
+        due: list[tuple[dict, int, str]] = []
         for item in build_predictions(today, self.hr_dates):
             for before in TRIGGER_DAYS.get(item["kind"], []):
                 if (item["date"] - today).days != before:
@@ -251,15 +253,25 @@ class YosouBot(discord.Client):
                 post_key = f"{item['key']}-{item['date'].isoformat()}-{before}"
                 if post_key in self.posted_keys:
                     continue
-                embed = discord.Embed(
-                    title=f"【予想】{item['title']}まであと{before}日",
-                    description=item["body"] + "\n\n※これは非公式の予想です。公式情報は #学マス情報 を見てね。",
-                    color=0x7E57C2,
-                )
-                embed.set_footer(text=f"key:{post_key}")
-                await ch.send(embed=embed)
-                self.posted_keys.add(post_key)
-                print(f"予想を投稿しました: {post_key}")
+                due.append((item, before, post_key))
+        if not due:
+            return
+        embed = discord.Embed(
+            title="【予想】もうすぐありそうなこと",
+            description="※これは非公式の予想です。公式情報は #学マス情報 を見てね。",
+            color=0x7E57C2,
+        )
+        for item, before, _ in due:
+            embed.add_field(
+                name=f"{item['title']}（{item['date'].strftime('%m/%d')}・あと{before}日）",
+                value=item["body"][:1024],
+                inline=False,
+            )
+        embed.set_footer(text="key:" + ",".join(k for _, _, k in due))
+        await ch.send(embed=embed)
+        for _, _, k in due:
+            self.posted_keys.add(k)
+        print(f"予想をまとめて投稿しました: {[k for _, _, k in due]}")
 
     @hourly_loop.before_loop
     async def _before(self):
@@ -285,23 +297,37 @@ def upcoming_embed(days: int = 60) -> discord.Embed:
     return embed
 
 
-@bot.tree.command(name="予想", description="学マスの今後の予想（誕生日・周年・季節イベント・HR）を表示します")
+@bot.tree.command(name="予想", description="学マスの今後の予想（周年・季節イベント・HR）を表示します")
 async def cmd_yosou(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
+    # 予想は普通の投稿として全員に見える形で出す
+    await interaction.response.defer()
     await bot._refresh_hr_dates()
     await interaction.followup.send(embed=upcoming_embed())
 
 
-@bot.tree.command(name="誕生日", description="次のアイドルの誕生日を表示します")
+@bot.tree.command(name="誕生日", description="全アイドルの誕生日と、誕生日までの日数を表示します")
 async def cmd_birthday(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     today = datetime.now(JST).date()
-    items = [i for i in build_predictions(today, bot.hr_dates) if i["kind"] == "birthday"][:3]
-    embed = discord.Embed(title="次の誕生日", color=0x7E57C2)
-    for it in items:
-        left = (it["date"] - today).days
+    rows = []
+    for name, m, d in BIRTHDAYS:
+        occ = next_occurrence(m, d, today)
+        rows.append((occ, name, m, d))
+    rows.sort(key=lambda r: r[0])
+    lines = []
+    for occ, name, m, d in rows:
+        left = (occ - today).days
         when = "今日！" if left == 0 else f"あと{left}日"
-        embed.add_field(name=f"{it['title']}（{it['date'].strftime('%m/%d')}・{when}）", value=it["body"][:300], inline=False)
+        lines.append(f"**{name}**：{m}月{d}日（{when}）")
+        note = BIRTHDAY_NOTES.get(name)
+        if note:
+            lines.append(f"　予想：{note}")
+    embed = discord.Embed(
+        title="アイドルの誕生日一覧",
+        description="\n".join(lines),
+        color=0x7E57C2,
+    )
+    embed.set_footer(text="※誕生日当日0:00からの生誕ミニライブ（3D）配信は全員共通の恒例です")
     await interaction.followup.send(embed=embed)
 
 
