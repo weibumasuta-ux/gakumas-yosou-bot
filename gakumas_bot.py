@@ -27,6 +27,7 @@ from discord.ext import tasks
 BASE_DIR = Path(__file__).resolve().parent
 GUILD_ID = 1580153237699432450  # サーバー（学マス）
 INFO_CHANNEL_ID = 1580153240606216265  # #学マス情報（HRの日程を読むため）
+YOSOU_CHANNEL_ID = 1580242738559979540  # #学マス予想（このボットの発言・コマンドはここだけ）
 YOSOU_CHANNEL_NAME = "学マス予想"
 JST = timezone(timedelta(hours=9))
 
@@ -302,6 +303,10 @@ def upcoming_embed(days: int = 60) -> discord.Embed:
 
 @bot.tree.command(name="予想", description="学マスの今後の予想（周年・季節イベント・HR）を表示します")
 async def cmd_yosou(interaction: discord.Interaction):
+    # コマンドは #学マス予想 チャンネル専用。それ以外のチャンネルでは無効にする
+    if interaction.channel_id != YOSOU_CHANNEL_ID:
+        await interaction.response.send_message("このコマンドは #学マス予想 で使ってね。", ephemeral=True)
+        return
     # 予想は普通の投稿として全員に見える形で出す
     await interaction.response.defer()
     await bot._refresh_hr_dates()
@@ -310,6 +315,10 @@ async def cmd_yosou(interaction: discord.Interaction):
 
 @bot.tree.command(name="誕生日", description="全アイドルの誕生日と、誕生日までの日数を表示します")
 async def cmd_birthday(interaction: discord.Interaction):
+    # コマンドは #学マス予想 チャンネル専用。それ以外のチャンネルでは無効にする
+    if interaction.channel_id != YOSOU_CHANNEL_ID:
+        await interaction.response.send_message("このコマンドは #学マス予想 で使ってね。", ephemeral=True)
+        return
     await interaction.response.defer(ephemeral=True)
     today = datetime.now(JST).date()
     rows = []
