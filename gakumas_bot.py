@@ -174,7 +174,9 @@ BIRTHDAY_NOTES = {
 
 class YosouBot(discord.Client):
     def __init__(self):
-        super().__init__(intents=discord.Intents.default())
+        intents = discord.Intents.default()
+        intents.message_content = True  # メンション本文のキーワード判定に必要
+        super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.hr_dates: list[date] = list(FALLBACK_HR_DATES)
 
@@ -187,6 +189,28 @@ class YosouBot(discord.Client):
         print(f"ログイン完了: {self.user}")
         if not self.hourly_loop.is_running():
             self.hourly_loop.start()
+
+    async def on_message(self, message: discord.Message):
+        # メンションされたら返答する（#学マス予想 の中だけ。ボット同士では反応しない）
+        if self.user is None or message.author.bot:
+            return
+        if message.channel.id != YOSOU_CHANNEL_ID:
+            return
+        if self.user not in message.mentions:
+            return
+        text = message.content or ""
+        if "誕生日" in text:
+            await message.reply(embed=birthday_embed(), mention_author=False)
+        elif "予想" in text or "教えて" in text:
+            await self._refresh_hr_dates()
+            await message.reply(embed=upcoming_embed(), mention_author=False)
+        else:
+            await message.reply(
+                "学マス予想部だよ。ここでは今後の予想だけを扱ってるよ（確定情報は #学マス情報 のあさり先生へ）。\n"
+                "「予想」「誕生日」って付けてメンションしてくれたら出すね。"
+                "スラッシュコマンド /予想 /誕生日 でもOK。",
+                mention_author=False,
+            )
 
     def yosou_channel(self):
         guild = self.get_guild(GUILD_ID)
@@ -301,25 +325,7 @@ def upcoming_embed(days: int = 60) -> discord.Embed:
     return embed
 
 
-@bot.tree.command(name="予想", description="学マスの今後の予想（周年・季節イベント・HR）を表示します")
-async def cmd_yosou(interaction: discord.Interaction):
-    # コマンドは #学マス予想 チャンネル専用。それ以外のチャンネルでは無効にする
-    if interaction.channel_id != YOSOU_CHANNEL_ID:
-        await interaction.response.send_message("このコマンドは #学マス予想 で使ってね。", ephemeral=True)
-        return
-    # 予想は普通の投稿として全員に見える形で出す
-    await interaction.response.defer()
-    await bot._refresh_hr_dates()
-    await interaction.followup.send(embed=upcoming_embed())
-
-
-@bot.tree.command(name="誕生日", description="全アイドルの誕生日と、誕生日までの日数を表示します")
-async def cmd_birthday(interaction: discord.Interaction):
-    # コマンドは #学マス予想 チャンネル専用。それ以外のチャンネルでは無効にする
-    if interaction.channel_id != YOSOU_CHANNEL_ID:
-        await interaction.response.send_message("このコマンドは #学マス予想 で使ってね。", ephemeral=True)
-        return
-    await interaction.response.defer(ephemeral=True)
+def birthday_embed() -> discord.Embed:
     today = datetime.now(JST).date()
     rows = []
     for name, m, d in BIRTHDAYS:
@@ -340,7 +346,29 @@ async def cmd_birthday(interaction: discord.Interaction):
         color=0x7E57C2,
     )
     embed.set_footer(text="※誕生日当日0:00からの生誕ミニライブ（3D）配信は全員共通の恒例です")
-    await interaction.followup.send(embed=embed)
+    return embed
+
+
+@bot.tree.command(name="予想", description="学マスの今後の予想（周年・季節イベント・HR）を表示します")
+async def cmd_yosou(interaction: discord.Interaction):
+    # コマンドは #学マス予想 チャンネル専用。それ以外のチャンネルでは無効にする
+    if interaction.channel_id != YOSOU_CHANNEL_ID:
+        await interaction.response.send_message("このコマンドは #学マス予想 で使ってね。", ephemeral=True)
+        return
+    # 予想は普通の投稿として全員に見える形で出す
+    await interaction.response.defer()
+    await bot._refresh_hr_dates()
+    await interaction.followup.send(embed=upcoming_embed())
+
+
+@bot.tree.command(name="誕生日", description="全アイドルの誕生日と、誕生日までの日数を表示します")
+async def cmd_birthday(interaction: discord.Interaction):
+    # コマンドは #学マス予想 チャンネル専用。それ以外のチャンネルでは無効にする
+    if interaction.channel_id != YOSOU_CHANNEL_ID:
+        await interaction.response.send_message("このコマンドは #学マス予想 で使ってね。", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    await interaction.followup.send(embed=birthday_embed())
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
